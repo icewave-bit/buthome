@@ -37,6 +37,14 @@ pub fn dial(app: &AndroidApp) {
     with_activity(app, start_dialer);
 }
 
+pub fn reboot(app: &AndroidApp) {
+    with_activity(app, request_reboot);
+}
+
+pub fn shutdown(app: &AndroidApp) {
+    with_activity(app, request_shutdown);
+}
+
 pub fn contacts(app: &AndroidApp) {
     with_activity(app, start_contacts);
 }
@@ -44,6 +52,44 @@ pub fn contacts(app: &AndroidApp) {
 fn start_dialer(env: &mut jni::JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
     let action = env.new_string("android.intent.action.DIAL")?;
     let intent = intent_with_action(env, &action)?;
+    launch(env, activity, &intent)
+}
+
+fn request_reboot(env: &mut jni::JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
+    let name = env.new_string("power")?;
+    let service = env
+        .call_method(
+            activity,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    env.call_method(
+        &service,
+        "reboot",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&JObject::null())],
+    )?;
+    Ok(())
+}
+
+fn request_shutdown(env: &mut jni::JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
+    let action = env.new_string("com.android.internal.intent.action.REQUEST_SHUTDOWN")?;
+    let intent = intent_with_action(env, &action)?;
+    let key = env.new_string("android.intent.extra.KEY_CONFIRM")?;
+    env.call_method(
+        &intent,
+        "putExtra",
+        "(Ljava/lang/String;Z)Landroid/content/Intent;",
+        &[JValue::Object(&key), JValue::Bool(0)],
+    )?;
+    env.call_method(
+        &intent,
+        "addFlags",
+        "(I)Landroid/content/Intent;",
+        &[JValue::Int(0x1000_0000)],
+    )?;
     launch(env, activity, &intent)
 }
 
@@ -56,6 +102,14 @@ fn start_contacts(env: &mut jni::JNIEnv, activity: &JObject) -> jni::errors::Res
         "addCategory",
         "(Ljava/lang/String;)Landroid/content/Intent;",
         &[JValue::Object(category.as_ref())],
+    )?;
+    // Contacts moves its own task back instead of finishing. It has to be a
+    // separate task, or that hides the home screen too.
+    env.call_method(
+        &intent,
+        "addFlags",
+        "(I)Landroid/content/Intent;",
+        &[JValue::Int(0x1000_0000)],
     )?;
     launch(env, activity, &intent)
 }

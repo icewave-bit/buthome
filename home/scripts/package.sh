@@ -48,9 +48,16 @@ trap 'rm -rf "$STAGE"' EXIT
 LIBDIR="$STAGE/lib/armeabi-v7a"
 mkdir -p "$LIBDIR"
 cp "$ROOT/target/armv7-linux-androideabi/release/liband_home.so" "$LIBDIR/liband_home.so"
+
+CLASSES="$STAGE/classes"
+mkdir -p "$CLASSES"
+javac --release 8 -classpath "$PLATFORM" -d "$CLASSES" \
+    "$ROOT/android/src/dev/and/home/HomeActivity.java"
+"$BUILD_TOOLS/d8" --min-api 27 --output "$STAGE" "$CLASSES/dev/and/home/HomeActivity.class"
+
 (
     cd "$STAGE"
-    zip -q -0 base.apk lib/armeabi-v7a/liband_home.so
+    zip -q -0 base.apk lib/armeabi-v7a/liband_home.so classes.dex
 )
 
 "$ZIPALIGN" -f -p 4 "$STAGE/base.apk" "$STAGE/aligned.apk"

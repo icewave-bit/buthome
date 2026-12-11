@@ -51,7 +51,7 @@ impl Dock {
                 Keycode::DpadCenter | Keycode::Enter | Keycode::NumpadEnter => {
                     Some(Command::Launch)
                 }
-                Keycode::Menu | Keycode::Call | Keycode::SoftLeft => Some(Command::Launch),
+                Keycode::Menu | Keycode::SoftLeft => Some(Command::Launch),
                 Keycode::Back | Keycode::SoftRight => Some(Command::CloseMenu),
                 _ => None,
             };
@@ -66,7 +66,8 @@ impl Dock {
                 None
             }
             Keycode::DpadCenter | Keycode::Enter | Keycode::NumpadEnter => Some(self.activate()),
-            Keycode::Menu | Keycode::Call | Keycode::SoftLeft => Some(Command::OpenMenu),
+            Keycode::Menu | Keycode::SoftLeft => Some(Command::OpenMenu),
+            Keycode::Call => Some(Command::Dial),
             Keycode::Back | Keycode::SoftRight => Some(Command::OpenContacts),
             _ => None,
         }
@@ -119,7 +120,7 @@ pub fn button_rect(slot: Slot, screen_w: i32, screen_h: i32) -> Rect {
 }
 
 fn dock_height(_screen_h: i32) -> i32 {
-    24
+    34
 }
 
 fn slot_at(x: i32, y: i32, screen_w: i32, screen_h: i32) -> Option<Slot> {

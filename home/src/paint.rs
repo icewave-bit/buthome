@@ -3,6 +3,7 @@ use ndk::hardware_buffer_format::HardwareBufferFormat;
 use ndk::native_window::NativeWindow;
 
 use crate::menu::{row_height, AppIcon, Menu};
+use crate::status::{BatteryStage, Sound};
 
 const M: &[u8] = &[
     0b10001, 0b11011, 0b10101, 0b10001, 0b10001, 0b10001, 0b10001,
@@ -40,12 +41,32 @@ struct Frame<'a> {
     clip_bottom: i32,
 }
 
+pub struct Chrome<'a> {
+    pub signal: u8,
+    pub unread: bool,
+    pub sound: Sound,
+    pub battery: BatteryStage,
+    pub charging: bool,
+    pub network: Option<&'a AppIcon>,
+    pub service: Option<&'a AppIcon>,
+    pub date: Option<&'a AppIcon>,
+    pub time: Option<&'a AppIcon>,
+}
+
+pub struct PowerChoice<'a> {
+    pub cursor: usize,
+    pub restart: &'a AppIcon,
+    pub shutdown: &'a AppIcon,
+}
+
 pub fn draw(
     window: &NativeWindow,
     focus: Slot,
     menu: Option<&Menu>,
+    chrome: Option<&Chrome<'_>>,
     menu_label: Option<&AppIcon>,
     contacts_label: Option<&AppIcon>,
+    power: Option<PowerChoice<'_>>,
 ) {
     let Some(mut guard) = lock(window) else {
         return;
@@ -74,10 +95,17 @@ pub fn draw(
     };
     let menu_open = menu.is_some();
     frame.clear(0);
+    if let Some(chrome) = chrome {
+        frame.paint_chrome(chrome);
+    }
     if let Some(menu) = menu {
         frame.clip_bottom = dock_top(height as i32);
         frame.paint_menu(menu);
         frame.clip_bottom = height as i32;
+    }
+    if let Some(power) = power {
+        frame.clip_bottom = height as i32;
+        frame.paint_power(power);
     }
     frame.paint_dock(focus, menu_label, contacts_label, menu_open);
 }
@@ -106,6 +134,93 @@ impl Frame<'_> {
         for y in 0..self.height {
             let start = y * self.stride;
             self.pixels[start..start + self.width].fill(color);
+        }
+    }
+
+    fn paint_chrome(&mut self, chrome: &Chrome<'_>) {
+        let w = self.width as i32;
+        let white = rgba(255, 255, 255, 255);
+        let signal = crate::icons::signal(chrome.signal);
+        self.blit_glyph(&signal, 2, 1, white);
+        if let Some(network) = chrome.network {
+            self.blit_mask(network, 2 + signal.width + 2, 4, white);
+        }
+        self.paint_service(chrome, white);
+        let battery = crate::icons::battery(chrome.battery);
+        let sound = match chrome.sound {
+            Sound::Normal => crate::icons::sound_normal(),
+            Sound::Vibrate => crate::icons::sound_vibrate(),
+            Sound::Silent => crate::icons::sound_silent(),
+        };
+        let mut right = w - 2;
+        if chrome.charging {
+            let bolt = crate::icons::charging();
+            right -= bolt.width;
+            self.blit_glyph(&bolt, right, 1, white);
+            right -= 1;
+        }
+        right -= battery.width;
+        self.blit_glyph(&battery, right, 1, white);
+        right -= 2 + sound.width;
+        self.blit_glyph(&sound, right, 1, white);
+        if chrome.unread {
+            let message = crate::icons::sms();
+            self.blit_glyph(&message, right - 2 - message.width, 1, white);
+        }
+        let shelf_bottom = 52;
+        if let Some(date) = chrome.date {
+            self.blit_mask(date, 4, shelf_bottom - date.height, white);
+        }
+        if let Some(time) = chrome.time {
+            self.blit_mask(
+                time,
+                w - 4 - time.width,
+                shelf_bottom - time.height,
+                white,
+            );
+        }
+    }
+
+    fn paint_service(&mut self, chrome: &Chrome<'_>, color: u32) {
+        let Some(service) = chrome.service else {
+            return;
+        };
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let shelf = 52;
+        let above_buttons = h - 48;
+        let y = (shelf + above_buttons - service.height) / 2;
+        self.blit_mask(service, (w - service.width) / 2, y, color);
+    }
+
+    fn blit_glyph(&mut self, glyph: &crate::icons::Glyph, x: i32, y: i32, color: u32) {
+        for row in 0..glyph.height {
+            for col in 0..glyph.width {
+                let alpha = glyph.mask[(row * glyph.width + col) as usize];
+                self.blend(x + col, y + row, color, alpha);
+            }
+        }
+    }
+
+    fn paint_power(&mut self, power: PowerChoice<'_>) {
+        let w = self.width as i32;
+        let h = self.height as i32;
+        self.fill(0, 0, w, h, rgba(0, 0, 0, 220));
+        let labels = [power.restart, power.shutdown];
+        let row_h = 32;
+        let block = row_h * labels.len() as i32;
+        let mut y = (h - block) / 2;
+        for (index, label) in labels.iter().enumerate() {
+            if index == power.cursor {
+                self.fill(8, y + 2, w - 16, row_h - 4, rgba(255, 213, 79, 255));
+            }
+            let ink = if index == power.cursor {
+                rgba(16, 32, 39, 255)
+            } else {
+                rgba(255, 255, 255, 255)
+            };
+            self.blit_mask(label, (w - label.width) / 2, y + (row_h - label.height) / 2, ink);
+            y += row_h;
         }
     }
 
@@ -205,12 +320,8 @@ impl Frame<'_> {
         } else {
             5
         };
-        let ink = if focus == Some(slot) {
-            rgba(255, 213, 79, 255)
-        } else {
-            rgba(255, 255, 255, 255)
-        };
-        self.blit_mask(label, text_x, text_y, ink);
+        let _ = (focus, slot);
+        self.blit_mask(label, text_x, text_y, rgba(255, 255, 255, 255));
     }
 
     fn text(&mut self, text: &str, x: i32, y: i32, scale: i32, color: u32) {
