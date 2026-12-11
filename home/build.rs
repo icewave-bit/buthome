@@ -2,11 +2,6 @@ use std::fs;
 use std::path::Path;
 
 const ICONS: &[&str] = &[
-    "cellular-signal-0",
-    "cellular-signal-1",
-    "cellular-signal-2",
-    "cellular-signal-3",
-    "cellular-signal-3",
     "message",
     "volume-3",
     "vibrate",
@@ -15,6 +10,20 @@ const ICONS: &[&str] = &[
     "battery-medium",
     "battery-full",
     "zap",
+    "camera",
+    "alarm",
+    "radio",
+    "recent",
+    "play",
+    "2g",
+    "3g",
+    "4g",
+    "signal-none",
+    "signal-zero",
+    "signal-low",
+    "signal-medium",
+    "signal-high",
+    "signal-max",
 ];
 
 fn main() {
@@ -27,22 +36,43 @@ fn main() {
         let tree = usvg::Tree::from_data(&svg, &options)
             .unwrap_or_else(|err| panic!("parse {name}: {err}"));
         let size = tree.size().to_int_size();
-        let target = 18u32;
-        let scale = target as f32 / size.width().max(1) as f32;
-        let width = target;
-        let height = ((size.height() as f32) * scale).round().max(1.0) as u32;
-        let mut pixmap = tiny_skia::Pixmap::new(width, height)
+        let pixel = matches!(*name, "2g" | "3g" | "4g");
+        let native = size.width().max(1);
+        let target = if *name == "play" { 11 } else { 18 };
+        let scale = if pixel {
+            1.0
+        } else {
+            target as f32 / native as f32
+        };
+        let raster_w = if pixel { native } else { target };
+        let raster_h = if pixel {
+            size.height().max(1)
+        } else {
+            ((size.height() as f32) * scale).round().max(1.0) as u32
+        };
+        let mut pixmap = tiny_skia::Pixmap::new(raster_w, raster_h)
             .unwrap_or_else(|| panic!("pixmap {name}"));
         resvg::render(
             &tree,
             tiny_skia::Transform::from_scale(scale, scale),
             &mut pixmap.as_mut(),
         );
+        let (width, height, alphas): (u32, u32, Vec<u8>) = if pixel {
+            (
+                raster_w,
+                raster_h,
+                pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect(),
+            )
+        } else {
+            (
+                raster_w,
+                raster_h,
+                pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect(),
+            )
+        };
         packed.extend_from_slice(&width.to_le_bytes());
         packed.extend_from_slice(&height.to_le_bytes());
-        for pixel in pixmap.pixels() {
-            packed.push(pixel.alpha());
-        }
+        packed.extend_from_slice(&alphas);
     }
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("icons.bin");
     fs::write(out, packed).unwrap();

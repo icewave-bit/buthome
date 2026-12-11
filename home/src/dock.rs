@@ -18,7 +18,7 @@ pub enum Command {
     MoveMenu(i32),
     Launch,
     OpenContacts,
-    Dial,
+    CallLog,
 }
 
 impl Command {
@@ -67,7 +67,7 @@ impl Dock {
             }
             Keycode::DpadCenter | Keycode::Enter | Keycode::NumpadEnter => Some(self.activate()),
             Keycode::Menu | Keycode::SoftLeft => Some(Command::OpenMenu),
-            Keycode::Call => Some(Command::Dial),
+            Keycode::Call => Some(Command::CallLog),
             Keycode::Back | Keycode::SoftRight => Some(Command::OpenContacts),
             _ => None,
         }

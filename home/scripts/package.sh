@@ -52,8 +52,8 @@ cp "$ROOT/target/armv7-linux-androideabi/release/liband_home.so" "$LIBDIR/liband
 CLASSES="$STAGE/classes"
 mkdir -p "$CLASSES"
 javac --release 8 -classpath "$PLATFORM" -d "$CLASSES" \
-    "$ROOT/android/src/dev/and/home/HomeActivity.java"
-"$BUILD_TOOLS/d8" --min-api 27 --output "$STAGE" "$CLASSES/dev/and/home/HomeActivity.class"
+    "$ROOT"/android/src/dev/and/home/*.java
+"$BUILD_TOOLS/d8" --min-api 27 --output "$STAGE" "$CLASSES"/dev/and/home/*.class
 
 (
     cd "$STAGE"

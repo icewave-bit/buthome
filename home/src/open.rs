@@ -33,8 +33,23 @@ pub fn with_activity<T>(
     result.ok()
 }
 
-pub fn dial(app: &AndroidApp) {
-    with_activity(app, start_dialer);
+pub fn call_log(app: &AndroidApp) {
+    with_activity(app, start_call_log);
+}
+
+pub fn dial_number(app: &AndroidApp, number: &str) {
+    with_activity(app, |env, activity| start_dial(env, activity, number));
+}
+
+pub fn recents(app: &AndroidApp) {
+    with_activity(app, |env, activity| {
+        env.call_method(activity, "openRecents", "()V", &[])?;
+        Ok(())
+    });
+}
+
+pub fn shortcut(app: &AndroidApp, package: &str, class: &str) {
+    with_activity(app, |env, activity| start_component(env, activity, package, class));
 }
 
 pub fn reboot(app: &AndroidApp) {
@@ -45,13 +60,102 @@ pub fn shutdown(app: &AndroidApp) {
     with_activity(app, request_shutdown);
 }
 
+pub fn screen_on(app: &AndroidApp) -> bool {
+    with_activity(app, |env, activity| {
+        env.call_method(activity, "screenOn", "()Z", &[])?.z()
+    })
+    .unwrap_or(true)
+}
+
+pub fn wake(app: &AndroidApp) {
+    with_activity(app, |env, activity| {
+        env.call_method(activity, "wakeScreen", "()V", &[])?;
+        Ok(())
+    });
+}
+
+pub fn lock(app: &AndroidApp) {
+    with_activity(app, |env, activity| {
+        env.call_method(activity, "lockScreen", "()V", &[])?;
+        Ok(())
+    });
+}
+
 pub fn contacts(app: &AndroidApp) {
     with_activity(app, start_contacts);
 }
 
-fn start_dialer(env: &mut jni::JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
+fn start_dial(
+    env: &mut jni::JNIEnv,
+    activity: &JObject,
+    number: &str,
+) -> jni::errors::Result<()> {
     let action = env.new_string("android.intent.action.DIAL")?;
     let intent = intent_with_action(env, &action)?;
+    let uri_text = env.new_string(format!("tel:{number}"))?;
+    let uri_class = env.find_class("android/net/Uri")?;
+    let uri = env
+        .call_static_method(
+            uri_class,
+            "parse",
+            "(Ljava/lang/String;)Landroid/net/Uri;",
+            &[JValue::Object(uri_text.as_ref())],
+        )?
+        .l()?;
+    env.call_method(
+        &intent,
+        "setData",
+        "(Landroid/net/Uri;)Landroid/content/Intent;",
+        &[JValue::Object(&uri)],
+    )?;
+    launch(env, activity, &intent)
+}
+
+fn start_component(
+    env: &mut jni::JNIEnv,
+    activity: &JObject,
+    package: &str,
+    class: &str,
+) -> jni::errors::Result<()> {
+    let action = env.new_string("android.intent.action.MAIN")?;
+    let intent = intent_with_action(env, &action)?;
+    let package_name = env.new_string(package)?;
+    let class_name = env.new_string(class)?;
+    env.call_method(
+        &intent,
+        "setClassName",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        &[
+            JValue::Object(package_name.as_ref()),
+            JValue::Object(class_name.as_ref()),
+        ],
+    )?;
+    if class.ends_with("DeskClock") {
+        let key = env.new_string("deskclock.select.tab")?;
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;I)Landroid/content/Intent;",
+            &[JValue::Object(&key), JValue::Int(0)],
+        )?;
+    }
+    launch(env, activity, &intent)
+}
+
+fn start_call_log(env: &mut jni::JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
+    let action = env.new_string("android.intent.action.MAIN")?;
+    let intent = intent_with_action(env, &action)?;
+    let package = env.new_string("com.android.dialer")?;
+    let class = env.new_string("com.android.dialer.app.calllog.CallLogActivity")?;
+    env.call_method(
+        &intent,
+        "setClassName",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        &[
+            JValue::Object(package.as_ref()),
+            JValue::Object(class.as_ref()),
+        ],
+    )?;
     launch(env, activity, &intent)
 }
 

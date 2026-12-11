@@ -38,36 +38,66 @@ fn glyph(index: usize) -> Glyph {
     }
 }
 
-pub fn signal(bars: u8) -> Glyph {
-    glyph(bars.min(4) as usize)
-}
-
 pub fn sms() -> Glyph {
-    glyph(5)
+    glyph(0)
 }
 
 pub fn sound_normal() -> Glyph {
-    glyph(6)
+    glyph(1)
 }
 
 pub fn sound_vibrate() -> Glyph {
-    glyph(7)
+    glyph(2)
 }
 
 pub fn sound_silent() -> Glyph {
-    glyph(8)
+    glyph(3)
 }
 
 pub fn battery(stage: crate::status::BatteryStage) -> Glyph {
     use crate::status::BatteryStage;
     let index = match stage {
-        BatteryStage::Low => 9,
-        BatteryStage::Mid => 10,
-        BatteryStage::High => 11,
+        BatteryStage::Low => 4,
+        BatteryStage::Mid => 5,
+        BatteryStage::High => 6,
     };
     glyph(index)
 }
 
 pub fn charging() -> Glyph {
+    glyph(7)
+}
+
+pub fn camera() -> Glyph {
+    glyph(8)
+}
+
+pub fn alarm() -> Glyph {
+    glyph(9)
+}
+
+pub fn radio() -> Glyph {
+    glyph(10)
+}
+
+pub fn recent() -> Glyph {
+    glyph(11)
+}
+
+pub fn play() -> Glyph {
     glyph(12)
+}
+
+pub fn signal(level: u8) -> Glyph {
+    glyph(16 + level.min(5) as usize)
+}
+
+pub fn network(kind: crate::status::Network) -> Glyph {
+    use crate::status::Network;
+    let index = match kind {
+        Network::G2 => 13,
+        Network::G3 => 14,
+        Network::G4 => 15,
+    };
+    glyph(index)
 }

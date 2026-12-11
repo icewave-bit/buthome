@@ -3,7 +3,7 @@ use ndk::hardware_buffer_format::HardwareBufferFormat;
 use ndk::native_window::NativeWindow;
 
 use crate::menu::{row_height, AppIcon, Menu};
-use crate::status::{BatteryStage, Sound};
+use crate::status::{BatteryStage, Network, Sound};
 
 const M: &[u8] = &[
     0b10001, 0b11011, 0b10101, 0b10001, 0b10001, 0b10001, 0b10001,
@@ -47,7 +47,7 @@ pub struct Chrome<'a> {
     pub sound: Sound,
     pub battery: BatteryStage,
     pub charging: bool,
-    pub network: Option<&'a AppIcon>,
+    pub network: Option<Network>,
     pub service: Option<&'a AppIcon>,
     pub date: Option<&'a AppIcon>,
     pub time: Option<&'a AppIcon>,
@@ -142,10 +142,13 @@ impl Frame<'_> {
         let white = rgba(255, 255, 255, 255);
         let signal = crate::icons::signal(chrome.signal);
         self.blit_glyph(&signal, 2, 1, white);
-        if let Some(network) = chrome.network {
-            self.blit_mask(network, 2 + signal.width + 2, 4, white);
+        if let Some(kind) = chrome.network {
+            let network = crate::icons::network(kind);
+            let y = 1 + (signal.height - network.height) / 2;
+            self.blit_glyph(&network, 2 + signal.width + 2, y, white);
         }
-        self.paint_service(chrome, white);
+        let service_bottom = self.paint_service(chrome, white);
+        self.paint_directions(service_bottom, white);
         let battery = crate::icons::battery(chrome.battery);
         let sound = match chrome.sound {
             Sound::Normal => crate::icons::sound_normal(),
@@ -181,16 +184,78 @@ impl Frame<'_> {
         }
     }
 
-    fn paint_service(&mut self, chrome: &Chrome<'_>, color: u32) {
-        let Some(service) = chrome.service else {
-            return;
-        };
-        let w = self.width as i32;
+    fn paint_service(&mut self, chrome: &Chrome<'_>, color: u32) -> i32 {
         let h = self.height as i32;
         let shelf = 52;
         let above_buttons = h - 48;
+        let Some(service) = chrome.service else {
+            return (shelf + above_buttons) / 2;
+        };
+        let w = self.width as i32;
         let y = (shelf + above_buttons - service.height) / 2;
         self.blit_mask(service, (w - service.width) / 2, y, color);
+        y + service.height
+    }
+
+    fn paint_directions(&mut self, below: i32, color: u32) {
+        let recent = crate::icons::recent();
+        let camera = crate::icons::camera();
+        let alarm = crate::icons::alarm();
+        let radio = crate::icons::radio();
+        let play = crate::icons::play();
+        let w = self.width as i32;
+        let cx = w / 2;
+        let above_buttons = self.height as i32 - 48;
+        let icon = recent.height.max(camera.height).max(play.height);
+        let gap = 2;
+        let block = icon + gap + play.height + gap + icon + gap + icon + gap + play.height;
+        let mut top = below + 10;
+        if top + block > above_buttons - 4 {
+            top = above_buttons - 4 - block;
+        }
+        // Along each arrow: the arrow, then the icon.
+        self.blit_glyph(&recent, cx - recent.width / 2, top, color);
+        self.blit_turned(
+            &play,
+            cx - play.width / 2,
+            top + recent.height + gap,
+            3,
+            color,
+        );
+        let mid = top + icon + gap + play.height + gap;
+        let side = 22;
+        let left_arrow = cx - side - play.width;
+        self.blit_glyph(&camera, left_arrow - gap - camera.width, mid, color);
+        self.blit_turned(&play, left_arrow, mid + (icon - play.height) / 2, 2, color);
+        self.blit_turned(&play, cx + side, mid + (icon - play.height) / 2, 0, color);
+        self.blit_glyph(&alarm, cx + side + play.width + gap, mid, color);
+        let low = mid + icon + gap;
+        self.blit_turned(&play, cx - play.width / 2, low, 1, color);
+        self.blit_glyph(&radio, cx - radio.width / 2, low + play.height + gap, color);
+    }
+
+    fn blit_turned(
+        &mut self,
+        glyph: &crate::icons::Glyph,
+        x: i32,
+        y: i32,
+        turns: u8,
+        color: u32,
+    ) {
+        let w = glyph.width;
+        let h = glyph.height;
+        for row in 0..h {
+            for col in 0..w {
+                let alpha = glyph.mask[(row * w + col) as usize];
+                let (dx, dy) = match turns {
+                    1 => (h - 1 - row, col),
+                    2 => (w - 1 - col, h - 1 - row),
+                    3 => (row, w - 1 - col),
+                    _ => (col, row),
+                };
+                self.blend(x + dx, y + dy, color, alpha);
+            }
+        }
     }
 
     fn blit_glyph(&mut self, glyph: &crate::icons::Glyph, x: i32, y: i32, color: u32) {

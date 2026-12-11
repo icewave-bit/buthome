@@ -6,9 +6,11 @@ mod open;
 mod paint;
 mod status;
 
+use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use android_activity::AndroidAppWaker;
 
@@ -20,7 +22,16 @@ use crate::dock::{dock_top, Command, Dock};
 use crate::menu::{raster, Menu};
 
 static GO_HOME: AtomicBool = AtomicBool::new(false);
+static LOCK_PLAIN: AtomicBool = AtomicBool::new(false);
+static HOME_DISMISSED: AtomicBool = AtomicBool::new(false);
 static WAKER: Mutex<Option<AndroidAppWaker>> = Mutex::new(None);
+static RED_DOWN: Mutex<Option<Instant>> = Mutex::new(None);
+static RED_UP: AtomicBool = AtomicBool::new(false);
+static RED_EDGE: AtomicBool = AtomicBool::new(false);
+static RED_GRABBED: AtomicBool = AtomicBool::new(false);
+
+const POWER_KEY: u16 = 116;
+const EVIOCGRAB: i32 = 0x40044590;
 
 #[no_mangle]
 pub extern "system" fn Java_dev_and_home_HomeActivity_onHome(
@@ -28,8 +39,33 @@ pub extern "system" fn Java_dev_and_home_HomeActivity_onHome(
     _class: jni::sys::jclass,
 ) {
     GO_HOME.store(true, Ordering::Relaxed);
-    if let Some(waker) = WAKER.lock().ok().and_then(|guard| guard.clone()) {
-        waker.wake();
+    wake();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_and_home_HomeActivity_onPlainHome(
+    _env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+) {
+    LOCK_PLAIN.store(true, Ordering::Relaxed);
+    wake();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_and_home_HomeActivity_onRedKey(
+    _env: *mut jni::sys::JNIEnv,
+    _this: jni::sys::jobject,
+    action: i32,
+    event_ms: i64,
+    down_ms: i64,
+) {
+    if RED_GRABBED.load(Ordering::Relaxed) {
+        return;
+    }
+    if action == 0 && event_ms == down_ms {
+        note_red_down();
+    } else if action == 1 {
+        note_red_up();
     }
 }
 
@@ -38,6 +74,7 @@ fn android_main(app: AndroidApp) {
     if let Ok(mut guard) = WAKER.lock() {
         *guard = Some(app.create_waker());
     }
+    watch_power_key();
     open::show_wallpaper(&app);
     ask_permissions(&app);
     let mut dock = Dock::new();
@@ -45,6 +82,8 @@ fn android_main(app: AndroidApp) {
     let mut drag: Option<Drag> = None;
     let mut power: Option<usize> = None;
     let mut endcall_long = false;
+    let mut endcall_since: Option<Instant> = None;
+    let mut wake_only = false;
     let restart_label = raster(&app, "Restart", 120, 20, 16.0);
     let shutdown_label = raster(&app, "Shut down", 140, 20, 16.0);
     let menu_label = raster(&app, "Menu", 72, 16, 18.0);
@@ -55,9 +94,17 @@ fn android_main(app: AndroidApp) {
     let mut dirty = true;
 
     while alive {
-        app.poll_events(Some(Duration::from_secs(30)), |event| match event {
+        let red_held = RED_DOWN.lock().ok().and_then(|guard| *guard);
+        let waiting_for_hold = (endcall_since.is_some() || red_held.is_some()) && power.is_none();
+        let wait = if waiting_for_hold {
+            Duration::from_millis(40)
+        } else {
+            Duration::from_secs(30)
+        };
+        app.poll_events(Some(wait), |event| match event {
             PollEvent::Main(main) => match main {
                 MainEvent::Destroy => alive = false,
+                MainEvent::LostFocus => endcall_since = None,
                 MainEvent::InitWindow { .. }
                 | MainEvent::RedrawNeeded { .. }
                 | MainEvent::WindowResized { .. }
@@ -71,6 +118,7 @@ fn android_main(app: AndroidApp) {
                         &mut drag,
                         &mut power,
                         &mut endcall_long,
+                        &mut endcall_since,
                     ) {
                         dirty = true;
                     }
@@ -78,17 +126,58 @@ fn android_main(app: AndroidApp) {
                 _ => {}
             },
             PollEvent::Timeout => {
-                if menu.is_none() {
+                if !waiting_for_hold && menu.is_none() {
                     dirty = true;
                 }
             }
             _ => {}
         });
 
+        if RED_EDGE.swap(false, Ordering::Relaxed) && !open::screen_on(&app) {
+            open::wake(&app);
+            wake_only = true;
+        }
+
+        let released = RED_UP.swap(false, Ordering::Relaxed);
+        if !released && !wake_only && power.is_none() {
+            let since = endcall_since.or(red_held);
+            if let Some(since) = since {
+                if since.elapsed() >= Duration::from_millis(450) {
+                    endcall_long = true;
+                    menu = None;
+                    power = Some(0);
+                    dirty = true;
+                }
+            }
+        }
+        if released {
+            if let Ok(mut guard) = RED_DOWN.lock() {
+                *guard = None;
+            }
+            endcall_since = None;
+            if wake_only {
+                wake_only = false;
+            } else if !endcall_long {
+                menu = None;
+                power = None;
+                open::lock(&app);
+            }
+            endcall_long = false;
+            dirty = true;
+        }
+
+        if LOCK_PLAIN.swap(false, Ordering::Relaxed) {
+            let dismissed = HOME_DISMISSED.swap(false, Ordering::Relaxed);
+            if !dismissed && menu.is_none() && power.is_none() {
+                open::lock(&app);
+            }
+        }
+
         if GO_HOME.swap(false, Ordering::Relaxed) {
             menu = None;
             power = None;
             endcall_long = false;
+            endcall_since = None;
             dirty = true;
         }
 
@@ -101,7 +190,7 @@ fn android_main(app: AndroidApp) {
                     sound: owned.status.sound,
                     battery: owned.status.battery,
                     charging: owned.status.charging,
-                    network: owned.network.as_ref(),
+                    network: owned.status.network,
                     service: owned.service.as_ref(),
                     date: owned.date.as_ref(),
                     time: owned.time.as_ref(),
@@ -150,6 +239,7 @@ fn handle_input(
     drag: &mut Option<Drag>,
     power: &mut Option<usize>,
     endcall_long: &mut bool,
+    endcall_since: &mut Option<Instant>,
 ) -> bool {
     let mut changed = false;
     let Ok(mut iter) = app.input_events_iter() else {
@@ -160,6 +250,12 @@ fn handle_input(
             InputEvent::KeyEvent(key) => {
                 match key.action() {
                     KeyAction::Down => {
+                        if is_red(key.key_code()) && !RED_GRABBED.load(Ordering::Relaxed) {
+                            if endcall_since.is_none() {
+                                *endcall_since = Some(Instant::now());
+                            }
+                            note_red_down();
+                        }
                         changed |= on_key_down(
                             app,
                             dock,
@@ -170,9 +266,11 @@ fn handle_input(
                             key.repeat_count() > 0,
                         );
                     }
-                    KeyAction::Up
-                        if matches!(key.key_code(), Keycode::Endcall | Keycode::Home) =>
-                    {
+                    KeyAction::Up if is_red(key.key_code()) && !RED_GRABBED.load(Ordering::Relaxed) => {
+                        note_red_up();
+                    }
+                    KeyAction::Up if key.key_code() == Keycode::Home => {
+                        *endcall_since = None;
                         if !*endcall_long {
                             *power = None;
                             *menu = None;
@@ -264,11 +362,12 @@ fn on_key_down(
     repeated: bool,
 ) -> bool {
     if code == Keycode::Home {
+        HOME_DISMISSED.store(menu.is_some() || power.is_some(), Ordering::Relaxed);
         *power = None;
         *menu = None;
         return true;
     }
-    if code == Keycode::Endcall {
+    if is_red(code) {
         if repeated && !*endcall_long {
             *endcall_long = true;
             *menu = None;
@@ -299,6 +398,39 @@ fn on_key_down(
         return true;
     }
     if code == Keycode::Call && repeated {
+        return false;
+    }
+    if menu.is_none() && !repeated {
+        match code {
+            Keycode::DpadUp => {
+                open::recents(app);
+                return true;
+            }
+            Keycode::DpadDown => {
+                open::shortcut(app, "com.caf.fmradio", "com.caf.fmradio.FMRadio");
+                return true;
+            }
+            Keycode::DpadLeft => {
+                open::shortcut(
+                    app,
+                    "org.codeaurora.snapcam",
+                    "com.android.camera.CameraActivity",
+                );
+                return true;
+            }
+            Keycode::DpadRight => {
+                open::shortcut(app, "com.android.deskclock", "com.android.deskclock.DeskClock");
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(number) = dial_key(code) {
+        if !repeated {
+            *menu = None;
+            open::dial_number(app, number);
+            return true;
+        }
         return false;
     }
     if let Some(command) = dock.on_key(code, menu.is_some()) {
@@ -340,11 +472,96 @@ fn apply(app: &AndroidApp, dock: &mut Dock, menu: &mut Option<Menu>, command: Co
             dock_focus_contacts(dock);
             open::contacts(app);
         }
-        Command::Dial => {
+        Command::CallLog => {
             *menu = None;
-            open::dial(app);
+            open::call_log(app);
         }
     }
+}
+
+fn is_red(code: Keycode) -> bool {
+    matches!(code, Keycode::Endcall | Keycode::Power)
+}
+
+fn dial_key(code: Keycode) -> Option<&'static str> {
+    Some(match code {
+        Keycode::Keycode0 => "0",
+        Keycode::Keycode1 => "1",
+        Keycode::Keycode2 => "2",
+        Keycode::Keycode3 => "3",
+        Keycode::Keycode4 => "4",
+        Keycode::Keycode5 => "5",
+        Keycode::Keycode6 => "6",
+        Keycode::Keycode7 => "7",
+        Keycode::Keycode8 => "8",
+        Keycode::Keycode9 => "9",
+        Keycode::Star => "*",
+        Keycode::Pound => "#",
+        _ => return None,
+    })
+}
+
+fn note_red_down() {
+    if let Ok(mut guard) = RED_DOWN.lock() {
+        if guard.is_none() {
+            *guard = Some(Instant::now());
+            RED_EDGE.store(true, Ordering::Relaxed);
+        }
+    }
+    wake();
+}
+
+fn note_red_up() {
+    RED_UP.store(true, Ordering::Relaxed);
+    wake();
+}
+
+fn wake() {
+    if let Some(waker) = WAKER.lock().ok().and_then(|guard| guard.clone()) {
+        waker.wake();
+    }
+}
+
+fn watch_power_key() {
+    std::thread::spawn(|| {
+        let mut file = match std::fs::File::open("/dev/input/event0") {
+            Ok(file) => file,
+            Err(err) => {
+                eprintln!("and_home: open power key: {err}");
+                return;
+            }
+        };
+        let grabbed = unsafe { ioctl(file.as_raw_fd(), EVIOCGRAB, 1) };
+        if grabbed < 0 {
+            eprintln!(
+                "and_home: grab power key: {}",
+                std::io::Error::last_os_error()
+            );
+            return;
+        }
+        RED_GRABBED.store(true, Ordering::Relaxed);
+        eprintln!("and_home: power key grabbed");
+        let mut buf = [0u8; 16];
+        loop {
+            if file.read_exact(&mut buf).is_err() {
+                break;
+            }
+            let kind = u16::from_le_bytes([buf[8], buf[9]]);
+            let code = u16::from_le_bytes([buf[10], buf[11]]);
+            let value = i32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
+            if kind == 1 && code == POWER_KEY {
+                if value == 1 {
+                    note_red_down();
+                } else if value == 0 {
+                    note_red_up();
+                }
+            }
+        }
+    });
+}
+
+unsafe extern "C" {
+    fn ioctl(fd: i32, request: i32, arg: i32) -> i32;
 }
 
 fn dock_focus_contacts(dock: &mut Dock) {
@@ -353,7 +570,6 @@ fn dock_focus_contacts(dock: &mut Dock) {
 
 struct HomeChrome {
     status: status::Status,
-    network: Option<menu::AppIcon>,
     service: Option<menu::AppIcon>,
     date: Option<menu::AppIcon>,
     time: Option<menu::AppIcon>,
@@ -366,7 +582,6 @@ fn home_chrome(app: &AndroidApp, show: bool) -> Option<HomeChrome> {
     let status = status::read(app);
     let shelf = clock::read(app);
     Some(HomeChrome {
-        network: label(app, &status.network, 12.0),
         service: label(app, &status.service, 16.0),
         date: label(app, &shelf.date, 14.0),
         time: label(app, &shelf.time, 22.0),

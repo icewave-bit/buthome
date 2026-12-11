@@ -23,10 +23,18 @@ pub enum BatteryStage {
     High,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    G2,
+    G3,
+    G4,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
+    /// 0 none, 1 very low, 2 low, 3 medium, 4 high, 5 max.
     pub signal_bars: u8,
-    pub network: String,
+    pub network: Option<Network>,
     /// Carrier name, "Emergency calls only", or "No Service".
     pub service: String,
     pub unread_sms: bool,
@@ -39,7 +47,7 @@ impl Default for Status {
     fn default() -> Self {
         Self {
             signal_bars: 0,
-            network: String::new(),
+            network: None,
             service: "No Service".to_string(),
             unread_sms: false,
             sound: Sound::Normal,
@@ -157,7 +165,7 @@ fn read_radio(env: &mut jni::JNIEnv, activity: &JObject, status: &mut Status) {
     if let Err(err) = apply_network(env, &telephony, status) {
         eprintln!("and_home: status network: {err}");
         clear_exception(env);
-        status.network.clear();
+        status.network = None;
     }
     if let Err(err) = apply_signal(env, &telephony, status) {
         eprintln!("and_home: status signal: {err}");
@@ -168,7 +176,7 @@ fn read_radio(env: &mut jni::JNIEnv, activity: &JObject, status: &mut Status) {
         eprintln!("and_home: status service: {err}");
         clear_exception(env);
         status.service = "No Service".to_string();
-        status.network.clear();
+        status.network = None;
     }
 }
 
@@ -183,7 +191,7 @@ fn apply_service(env: &mut jni::JNIEnv, telephony: &JObject, status: &mut Status
         .l()?;
     if state_obj.is_null() {
         status.service = "No Service".to_string();
-        status.network.clear();
+        status.network = None;
         return Ok(());
     }
     let state = env.call_method(&state_obj, "getState", "()I", &[])?.i()?;
@@ -200,11 +208,11 @@ fn apply_service(env: &mut jni::JNIEnv, telephony: &JObject, status: &mut Status
         }
         2 => {
             status.service = "Emergency calls only".to_string();
-            status.network.clear();
+            status.network = None;
         }
         _ => {
             status.service = "No Service".to_string();
-            status.network.clear();
+            status.network = None;
         }
     }
     Ok(())
@@ -221,27 +229,123 @@ fn jstring(env: &mut jni::JNIEnv, value: &JObject) -> Result<String> {
 }
 
 fn apply_network(env: &mut jni::JNIEnv, telephony: &JObject, status: &mut Status) -> Result<()> {
-    let kind = env
+    // getNetworkType is the data connection. It is 0 when mobile data is off,
+    // so the voice radio is the connection the status row should show.
+    let data = env
         .call_method(telephony, "getNetworkType", "()I", &[])?
         .i()?;
-    // TelephonyManager: EDGE=2, UMTS=3, HSDPA=8, HSUPA=9, HSPA=10, LTE=13, HSPAP=15.
-    status.network = match kind {
-        2 => "E".to_string(),
-        3 | 8 | 9 | 10 | 15 => "3G".to_string(),
-        13 => "4G".to_string(),
-        _ => String::new(),
+    let kind = if data != 0 {
+        data
+    } else {
+        match env.call_method(telephony, "getVoiceNetworkType", "()I", &[]) {
+            Ok(value) => value.i()?,
+            Err(_) => {
+                clear_exception(env);
+                0
+            }
+        }
     };
+    status.network = network_kind(kind);
     Ok(())
 }
 
+fn network_kind(kind: i32) -> Option<Network> {
+    // TelephonyManager network types through API 27. EDGE is a 2G radio.
+    match kind {
+        1 | 2 | 4 | 7 | 11 | 16 => Some(Network::G2),
+        3 | 5 | 6 | 8 | 9 | 10 | 12 | 14 | 15 | 17 => Some(Network::G3),
+        13 | 19 => Some(Network::G4),
+        _ => None,
+    }
+}
+
 fn apply_signal(env: &mut jni::JNIEnv, telephony: &JObject, status: &mut Status) -> Result<()> {
+    match cached_signal(env, telephony) {
+        Ok(Some(level)) => {
+            status.signal_bars = level;
+            return Ok(());
+        }
+        Ok(None) => {}
+        Err(_) => clear_exception(env),
+    }
+    if let Some(level) = cell_signal(env, telephony)? {
+        status.signal_bars = level;
+    }
+    Ok(())
+}
+
+fn cached_signal(env: &mut jni::JNIEnv, telephony: &JObject) -> Result<Option<u8>> {
+    // Present on Android 8.1 as a framework method. getAllCellInfo is often empty there.
+    let strength = env
+        .call_method(
+            telephony,
+            "getSignalStrength",
+            "()Landroid/telephony/SignalStrength;",
+            &[],
+        )?
+        .l()?;
+    if strength.is_null() {
+        return Ok(None);
+    }
+    let level = env.call_method(&strength, "getLevel", "()I", &[])?.i()?;
+    let asu = env
+        .call_method(&strength, "getGsmSignalStrength", "()I", &[])?
+        .i()?;
+    if let Some(bars) = asu_bars(asu) {
+        if bars > 0 {
+            return Ok(Some(bars));
+        }
+    }
+    if let Ok(value) = env.call_method(&strength, "getLteSignalStrength", "()I", &[]) {
+        if let Some(bars) = asu_bars(value.i()?) {
+            if bars > 0 {
+                return Ok(Some(bars));
+            }
+        }
+    } else {
+        clear_exception(env);
+    }
+    if (0..=4).contains(&level) {
+        Ok(Some(level_bars(level)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn asu_bars(asu: i32) -> Option<u8> {
+    if !(0..99).contains(&asu) {
+        return None;
+    }
+    if asu == 0 {
+        return Some(0);
+    }
+    let bars = if asu <= 31 {
+        (asu * 5 + 30) / 31
+    } else {
+        (asu.min(97) * 5 + 96) / 97
+    };
+    Some(bars.clamp(1, 5) as u8)
+}
+
+fn level_bars(level: i32) -> u8 {
+    match level {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 5,
+        _ => 0,
+    }
+}
+
+fn cell_signal(env: &mut jni::JNIEnv, telephony: &JObject) -> Result<Option<u8>> {
     let cells = env
         .call_method(telephony, "getAllCellInfo", "()Ljava/util/List;", &[])?
         .l()?;
     if cells.is_null() {
-        return Ok(());
+        return Ok(None);
     }
     let size = env.call_method(&cells, "size", "()I", &[])?.i()?;
+    let mut best: Option<u8> = None;
     for index in 0..size {
         let info = env
             .call_method(
@@ -268,13 +372,20 @@ fn apply_signal(env: &mut jni::JNIEnv, telephony: &JObject, status: &mut Status)
             )?
             .l()?;
         if strength.is_null() {
-            return Ok(());
+            let _ = env.delete_local_ref(info);
+            continue;
         }
+        let asu = env.call_method(&strength, "getAsuLevel", "()I", &[])?.i()?;
         let level = env.call_method(&strength, "getLevel", "()I", &[])?.i()?;
-        status.signal_bars = level.clamp(0, 4) as u8;
-        return Ok(());
+        let bars = match asu_bars(asu) {
+            Some(bars) if bars > 0 => bars,
+            _ => level_bars(level),
+        };
+        best = Some(best.map_or(bars, |current| current.max(bars)));
+        let _ = env.delete_local_ref(strength);
+        let _ = env.delete_local_ref(info);
     }
-    Ok(())
+    Ok(best)
 }
 
 fn read_sms(env: &mut jni::JNIEnv, activity: &JObject, status: &mut Status) {
